@@ -5,7 +5,7 @@
  */
 
 const CACHE_PREFIX = "deepseek-lab-c-end-";
-const CACHE_NAME = `${CACHE_PREFIX}v4-2026-12-26`;
+const CACHE_NAME = `${CACHE_PREFIX}v5-2026-12-26`;
 const SCOPE = new URL("./", self.location).href;
 const SHELL = [
   SCOPE,
