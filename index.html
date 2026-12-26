@@ -12,6 +12,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="DeepSeek 实验台">
     <title>轻量 DeepSeek 实验台 · C 端</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+    <link rel="manifest" href="./manifest.webmanifest">
     <style>
 :root {
   --ink: #172238;
@@ -2604,6 +2607,19 @@ a.search-result__title:hover {
 
 /* C 端 BYOK 版专用样式：API Key 设置 */
 
+.history-trim-note {
+  align-self: center;
+  margin: 0 auto 2px;
+  padding: 6px 13px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .api-key-button {
   position: relative;
 }
@@ -4296,13 +4312,6 @@ function scrollToBottom(force = false) {
     els.conversation.scrollTop = els.conversation.scrollHeight;
   }
 }
-function scrollToBottomSoon() {
-  if (scrollFrame) return;
-  scrollFrame = requestAnimationFrame(() => {
-    scrollFrame = 0;
-    els.conversation.scrollTop = els.conversation.scrollHeight;
-  });
-}
 function appendTextChunk2(container, chunk) {
   if (!chunk) return;
   const last = container.lastChild;
@@ -4311,6 +4320,37 @@ function appendTextChunk2(container, chunk) {
   } else {
     container.append(document.createTextNode(chunk));
   }
+}
+function ensureHistoryTrimNote() {
+  let note = document.querySelector("#historyTrimNote");
+  if (!note) {
+    note = makeEl3("div", "history-trim-note");
+    note.id = "historyTrimNote";
+    note.setAttribute("role", "status");
+    els.messages.prepend(note);
+  }
+  return note;
+}
+function refreshHistoryTrimNote() {
+  if (state.hiddenTurns <= 0) {
+    document.querySelector("#historyTrimNote")?.remove();
+    return;
+  }
+  const note = ensureHistoryTrimNote();
+  note.textContent = `\u5DF2\u6536\u8D77\u66F4\u65E9\u7684 ${state.hiddenTurns} \u8F6E\u6D88\u606F\uFF08\u4E0A\u4E0B\u6587\u4ECD\u4FDD\u7559\uFF09`;
+  note.hidden = false;
+}
+function pruneVisibleTurns(limit) {
+  while (state.turns.length > limit) {
+    const old = state.turns.shift();
+    old.closed = true;
+    old.bufferedText = "";
+    old.bufferedReasoning = "";
+    old.userArticle.remove();
+    old.assistantArticle.remove();
+    state.hiddenTurns += 1;
+  }
+  refreshHistoryTrimNote();
 }
 function setBusyUi(busy) {
   state.busy = busy;
@@ -4376,6 +4416,7 @@ async function loadConfig() {
 }
 function createTurn(prompt) {
   els.welcome.hidden = true;
+  pruneVisibleTurns(MAX_VISIBLE_TURNS - 1);
   const userArticle = makeEl3("article", "message message--user");
   const userLabel = makeEl3("div", "message__label", "\u4F60");
   const userBubble = makeEl3("div", "message__bubble");
@@ -4401,9 +4442,7 @@ function createTurn(prompt) {
   citationsEl.hidden = true;
   bubble.append(trace, text, pending, citationsEl);
   assistantArticle.append(assistantLabel, bubble);
-  els.messages.append(userArticle, assistantArticle);
-  scrollToBottom(true);
-  return {
+  const turn = {
     prompt,
     userArticle,
     assistantArticle,
@@ -4418,36 +4457,65 @@ function createTurn(prompt) {
     reasoningBody: null,
     reasoningText: "",
     searchPanel: null,
-    searchCalls: /* @__PURE__ */ new Map()
+    searchCalls: /* @__PURE__ */ new Map(),
+    bufferedText: "",
+    bufferedReasoning: "",
+    closed: false
   };
+  state.turns.push(turn);
+  state.autoFollow = true;
+  els.messages.append(userArticle, assistantArticle);
+  refreshHistoryTrimNote();
+  scrollToBottom(true);
+  return turn;
 }
-function appendTurnText(turn, chunk) {
-  const stick = isNearBottom();
-  if (!turn.pending.hidden) turn.pending.hidden = true;
-  appendTextChunk2(turn.text, chunk);
-  if (stick) scrollToBottomSoon();
+function enqueueTurnChunk(turn, kind, chunk) {
+  if (!chunk || !turn || turn.closed) return;
+  if (kind === "reasoning") {
+    turn.reasoningText += chunk;
+    turn.bufferedReasoning += chunk;
+  } else {
+    turn.bufferedText += chunk;
+  }
+  if (state.streamFrame) return;
+  state.streamFrame = requestAnimationFrame(() => {
+    state.streamFrame = 0;
+    for (const candidate of state.turns) flushTurnStream(candidate);
+  });
 }
-function appendReasoning(turn, chunk) {
-  const stick = isNearBottom();
-  if (!turn.reasoningDetails) {
-    const details = makeEl3("details", "reasoning-panel");
-    details.open = true;
-    const summary = makeEl3("summary", "reasoning-panel__summary", "\u601D\u8003\u4E2D\u2026");
-    const body = makeEl3("div", "reasoning-panel__body");
-    details.append(summary, body);
-    turn.trace.hidden = false;
-    if (turn.searchPanel) turn.trace.insertBefore(details, turn.searchPanel);
-    else turn.trace.append(details);
-    turn.reasoningDetails = details;
-    turn.reasoningSummary = summary;
-    turn.reasoningBody = body;
+function flushTurnStream(turn) {
+  if (!turn || turn.closed) return;
+  const text = turn.bufferedText;
+  const reasoning = turn.bufferedReasoning;
+  turn.bufferedText = "";
+  turn.bufferedReasoning = "";
+  if (!text && !reasoning) return;
+  if (reasoning) {
+    if (!turn.reasoningDetails) {
+      const details = makeEl3("details", "reasoning-panel");
+      details.open = true;
+      const summary = makeEl3("summary", "reasoning-panel__summary", "\u601D\u8003\u4E2D\u2026");
+      const body = makeEl3("div", "reasoning-panel__body");
+      details.append(summary, body);
+      turn.trace.hidden = false;
+      if (turn.searchPanel) turn.trace.insertBefore(details, turn.searchPanel);
+      else turn.trace.append(details);
+      turn.reasoningDetails = details;
+      turn.reasoningSummary = summary;
+      turn.reasoningBody = body;
+    }
+    appendTextChunk2(turn.reasoningBody, reasoning);
+    if (!turn.pending.hidden && turn.text.childNodes.length === 0) {
+      turn.pendingLabel.textContent = "\u6B63\u5728\u601D\u8003\u2026";
+    }
   }
-  turn.reasoningText += chunk;
-  appendTextChunk2(turn.reasoningBody, chunk);
-  if (!turn.pending.hidden && turn.text.childNodes.length === 0) {
-    turn.pendingLabel.textContent = "\u6B63\u5728\u601D\u8003\u2026";
+  if (text) {
+    appendTextChunk2(turn.text, text);
+    if (!turn.pending.hidden) turn.pending.hidden = true;
   }
-  if (stick) scrollToBottomSoon();
+  if (state.autoFollow) {
+    els.conversation.scrollTop = els.conversation.scrollHeight;
+  }
 }
 function describeToolAction(call) {
   const action = call?.action && typeof call.action === "object" ? call.action : {};
@@ -4699,6 +4767,7 @@ function updateUsage(usage) {
   }
 }
 function handleDone(event, prompt, message, turn) {
+  flushTurnStream(turn);
   const reason = typeof event.finishReason === "string" ? event.finishReason : "";
   if (reason === "stop" || reason === "length") {
     if (!message || message.role !== "assistant" || typeof message.content !== "string") {
@@ -4708,7 +4777,8 @@ function handleDone(event, prompt, message, turn) {
       throw new UiError("DeepSeek \u6CA1\u6709\u8FD4\u56DE\u53EF\u663E\u793A\u7684\u56DE\u7B54\uFF0C\u8BF7\u91CD\u8BD5\u3002", "empty_response");
     }
     if (turn.reasoningText.length === 0 && typeof message.reasoning_content === "string" && message.reasoning_content.length > 0) {
-      appendReasoning(turn, message.reasoning_content);
+      enqueueTurnChunk(turn, "reasoning", message.reasoning_content);
+      flushTurnStream(turn);
     }
     const stick = isNearBottom();
     state.history.push({ role: "user", content: prompt });
@@ -4729,6 +4799,9 @@ function handleDone(event, prompt, message, turn) {
       clearNotice();
     }
     updateUsage(event.usage);
+    turn.closed = true;
+    turn.bufferedText = "";
+    turn.bufferedReasoning = "";
     return;
   }
   if (reason === "content_filter") {
@@ -4746,6 +4819,8 @@ function handleDone(event, prompt, message, turn) {
   throw new UiError(`\u751F\u6210\u610F\u5916\u7ED3\u675F\uFF08${reason || "\u672A\u77E5\u539F\u56E0"}\uFF09\uFF0C\u8BF7\u91CD\u8BD5\u3002`, "unexpected_finish");
 }
 function handleTurnFailure(turn, prompt, content, message) {
+  flushTurnStream(turn);
+  turn.closed = true;
   turn.assistantArticle.classList.remove("is-streaming");
   turn.pending.hidden = true;
   if (turn.reasoningDetails) {
@@ -4769,11 +4844,15 @@ function handleTurnFailure(turn, prompt, content, message) {
   } else {
     turn.userArticle.remove();
     turn.assistantArticle.remove();
+    state.turns = state.turns.filter((candidate) => candidate !== turn);
     if (els.input.value.trim() === "") {
       els.input.value = prompt;
       resizeInput();
     }
-    if (els.messages.childElementCount === 0) els.welcome.hidden = false;
+    if (!els.messages.querySelector(".message")) {
+      els.messages.replaceChildren();
+      els.welcome.hidden = false;
+    }
   }
   showError(message);
 }
@@ -4864,7 +4943,7 @@ async function sendMessage(rawText) {
       response,
       (event) => {
         if (event?.type === "reasoning") {
-          if (typeof event.content === "string" && event.content.length > 0) appendReasoning(turn, event.content);
+          if (typeof event.content === "string" && event.content.length > 0) enqueueTurnChunk(turn, "reasoning", event.content);
           return;
         }
         if (event?.type === "tool_event") {
@@ -4874,7 +4953,7 @@ async function sendMessage(rawText) {
         if (event?.type === "delta") {
           if (typeof event.content !== "string") return;
           content += event.content;
-          appendTurnText(turn, event.content);
+          enqueueTurnChunk(turn, "text", event.content);
           return;
         }
         if (event?.type === "done") {
@@ -4913,6 +4992,18 @@ function clearChat() {
   if (state.controller) state.controller.abort();
   state.controller = null;
   state.history = [];
+  for (const turn of state.turns) {
+    turn.closed = true;
+    turn.bufferedText = "";
+    turn.bufferedReasoning = "";
+  }
+  state.turns = [];
+  state.hiddenTurns = 0;
+  state.autoFollow = true;
+  if (state.streamFrame) {
+    cancelAnimationFrame(state.streamFrame);
+    state.streamFrame = 0;
+  }
   setBusyUi(false);
   els.messages.replaceChildren();
   els.welcome.hidden = false;
@@ -4925,7 +5016,7 @@ function clearChat() {
   els.conversation.scrollTop = 0;
   focusInputIfMouse();
 }
-var els, state, TOOL_LABELS, TOOL_ERROR_TEXT, scrollFrame, resizeFrame, UiError;
+var els, state, MAX_VISIBLE_TURNS, TOOL_LABELS, TOOL_ERROR_TEXT, resizeFrame, UiError;
 var init_app = __esm({
   "c-end/app.js"() {
     init_sse();
@@ -4960,6 +5051,10 @@ var init_app = __esm({
     };
     state = {
       history: [],
+      turns: [],
+      hiddenTurns: 0,
+      autoFollow: true,
+      streamFrame: 0,
       busy: false,
       controller: null,
       generation: 0,
@@ -4968,6 +5063,7 @@ var init_app = __esm({
       readUrlAvailable: false,
       thinkingAvailable: false
     };
+    MAX_VISIBLE_TURNS = 5;
     TOOL_LABELS = {
       search: { progress: "\u6B63\u5728\u641C\u7D22", done: "\u641C\u7D22\u5B8C\u6210", failed: "\u641C\u7D22\u5931\u8D25" },
       read_link: { progress: "\u6B63\u5728\u8BFB\u53D6\u94FE\u63A5", done: "\u5DF2\u8BFB\u53D6\u94FE\u63A5", failed: "\u8BFB\u53D6\u94FE\u63A5\u5931\u8D25" },
@@ -4979,7 +5075,6 @@ var init_app = __esm({
       url_not_allowed: "\u8BE5\u7F51\u9875\u4E0D\u5141\u8BB8\u8BFB\u53D6",
       unavailable: "\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528"
     };
-    scrollFrame = 0;
     resizeFrame = 0;
     UiError = class extends Error {
       constructor(message, code = "request_failed") {
@@ -5001,6 +5096,13 @@ var init_app = __esm({
       }
     });
     els.clearButton.addEventListener("click", clearChat);
+    els.conversation.addEventListener(
+      "scroll",
+      () => {
+        state.autoFollow = isNearBottom();
+      },
+      { passive: true }
+    );
     for (const starter of els.starters) {
       starter.addEventListener("click", () => {
         if (state.busy) return;
@@ -6232,9 +6334,23 @@ function initStandaloneSettings() {
   }
 }
 
+// c-end/pwa.js
+function initPwa() {
+  if (location.protocol === "file:") return;
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  const register = () => {
+    navigator.serviceWorker.register("./sw.js", { scope: "./", updateViaCache: "none" }).catch((error) => {
+      console.warn("[pwa] Service Worker \u6CE8\u518C\u5931\u8D25\uFF1A", error);
+    });
+  };
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
+}
+
 // c-end/standalone-entry.js
 installStandaloneApi();
 initStandaloneSettings();
+initPwa();
 await Promise.resolve().then(() => (init_app(), app_exports));
 
     </script>
