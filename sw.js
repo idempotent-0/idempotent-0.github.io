@@ -1,11 +1,11 @@
-/* DeepSeek 实验台 · C 端 PWA shell cache.
+/* DeepSeek 对话 · C 端 PWA shell cache.
  * Only same-origin static shell files are cached. DeepSeek API traffic and the
  * page's virtual /api/* calls are never cached; those stay direct from browser to
  * api.deepseek.com and are not handled by this worker.
  */
 
 const CACHE_PREFIX = "deepseek-lab-c-end-";
-const CACHE_NAME = `${CACHE_PREFIX}v8-2026-12-26`;
+const CACHE_NAME = `${CACHE_PREFIX}v9-2026-12-31`;
 const SCOPE = new URL("./", self.location).href;
 const SHELL = [
   SCOPE,
